@@ -10,14 +10,18 @@ server/
 │   ├── index.ts              # Main server entry point
 │   ├── routes/
 │   │   ├── auth.ts           # Authentication routes
-│   │   └── escrow.routes.ts  # Escrow API routes
+│   │   ├── escrow.ts         # Escrow API routes
+│   │   └── webhook.ts        # Webhook registration endpoints
 │   ├── services/
 │   │   ├── algorand.service.ts  # Blockchain interaction layer
-│   │   └── ai.service.ts        # AI verification (Claude API)
-│   ├── types/
-│   │   └── escrow.types.ts   # TypeScript interfaces
+│   │   ├── ai.service.ts        # AI verification (Claude API)
+│   │   ├── indexer.service.ts   # Escrow view composition + round metadata
+│   │   └── webhook.service.ts   # Outbound webhook dispatcher
 │   ├── models/
-│   │   └── User.ts           # MongoDB models
+│   │   ├── Escrow.ts         # Escrow records + activity logs
+│   │   ├── TxRegistry.ts     # On-chain tx de-duplication
+│   │   ├── User.ts           # MongoDB users
+│   │   └── WebhookSubscription.ts # Webhook subscriptions
 │   └── contracts/            # (Copy typed clients here)
 ├── .env                      # Environment configuration
 ├── package.json
