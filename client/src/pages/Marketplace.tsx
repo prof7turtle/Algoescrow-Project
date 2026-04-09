@@ -3,10 +3,12 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useWallet } from '@txnlab/use-wallet-react';
 import axios from 'axios';
-import { createEscrow } from '../lib/escrowApi';
+import algosdk from 'algosdk';
+import { confirmCreateEscrow, createEscrow } from '../lib/escrowApi';
 
 
 const DEMO_SELLER_ADDRESS = 'O46OHE3KQGD6YVJUGXI7MRI33ZSOT3ODXGKKPOQWM5RVZCEKVJFHVGWDL4';
+const CREATE_ESCROW_SIGNATURE_FEE_MICROALGO = 1000;
 
 const DUMMY_PRODUCTS = [
   {
@@ -40,7 +42,7 @@ const DUMMY_PRODUCTS = [
 
 const Marketplace = () => {
   const { isAuthenticated } = useAuth();
-  const { activeAddress } = useWallet();
+  const { activeAddress, signTransactions, algodClient } = useWallet();
   const navigate = useNavigate();
 
   const [tradeType, setTradeType] = useState('buying');
@@ -76,6 +78,32 @@ const Marketplace = () => {
       if (!escrowId) {
         throw new Error('Escrow ID not returned from backend');
       }
+
+      if (!created.appAddress) {
+        throw new Error('Escrow receiver address not returned from backend');
+      }
+
+      const suggestedParams = await algodClient.getTransactionParams().do();
+      const createSignatureTxn = algosdk.makePaymentTxnWithSuggestedParamsFromObject({
+        sender: activeAddress,
+        receiver: created.appAddress,
+        amount: CREATE_ESCROW_SIGNATURE_FEE_MICROALGO,
+        note: new TextEncoder().encode(`create:${escrowId}`),
+        suggestedParams,
+      });
+
+      const signed = await signTransactions([createSignatureTxn] as unknown as Parameters<typeof signTransactions>[0]);
+      const signedTxnBlob = Array.isArray(signed) ? signed[0] : undefined;
+      if (!signedTxnBlob) {
+        throw new Error('Wallet did not return signed create transaction');
+      }
+
+      const signedTxnBytes = typeof signedTxnBlob === 'string'
+        ? Uint8Array.from(atob(signedTxnBlob), (char) => char.charCodeAt(0))
+        : signedTxnBlob;
+      const createSubmitResult = await algodClient.sendRawTransaction(signedTxnBytes).do();
+      await algosdk.waitForConfirmation(algodClient, createSubmitResult.txid, 4);
+      await confirmCreateEscrow(escrowId, { txId: createSubmitResult.txid });
       navigate(`/escrow/${escrowId}`);
     } catch (error: unknown) {
       const message = axios.isAxiosError(error)
@@ -145,10 +173,10 @@ const Marketplace = () => {
               </div>
 
               <button
-                onClick={() => handleBuy({ name: `Custom ${assetType} transaction`, amount: Number(price) || 1 })}
-                className="w-full md:w-1/5 bg-[#a855f7] text-white font-bold py-3 px-6 rounded hover:bg-[#7c3aed] transition-colors"
+                disabled
+                className="w-full md:w-1/5 cursor-not-allowed bg-white/10 text-white/60 font-bold py-3 px-6 rounded border border-white/10"
               >
-                Get started now
+                Get started now (Disabled)
               </button>
 
             </div>

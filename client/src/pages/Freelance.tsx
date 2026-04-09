@@ -3,6 +3,7 @@ import algosdk from 'algosdk';
 import { useWallet } from '@txnlab/use-wallet-react';
 import {
   confirmEscrowFund,
+  confirmCreateEscrow,
   createEscrow,
   deliverEscrow,
   disputeEscrow,
@@ -82,6 +83,7 @@ const INITIAL_ESCROW: EscrowData = {
 };
 
 const DEMO_ESCROW_STORAGE_KEY = 'algoescrow_workflows_id';
+const CREATE_ESCROW_SIGNATURE_FEE_MICROALGO = 1000;
 
 const mapEscrowToView = (record: EscrowRecord): EscrowData => ({
   id: record.escrowId,
@@ -174,7 +176,7 @@ const Freelance = () => {
 
       try {
         if (!activeAddress) {
-          setServerMessage('Connect Pera wallet to initialize a buyer-locked escrow session.');
+          setServerMessage('Connect Pera wallet, then click Create Escrow to start a workflow session.');
           return;
         }
 
@@ -187,22 +189,7 @@ const Freelance = () => {
             localStorage.removeItem(DEMO_ESCROW_STORAGE_KEY);
           }
         }
-
-        const created = await createEscrow({
-          sellerAddress: activeAddress,
-          buyerAddress: activeAddress,
-          itemName: INITIAL_ESCROW.title,
-          escrowType: 'FREELANCE',
-          amount: INITIAL_ESCROW.amount,
-          currency: INITIAL_ESCROW.currency,
-          deadlineHours: 72,
-          requirements: INITIAL_ESCROW.requirements,
-        });
-
-        setEscrow(mapEscrowToView(created));
-        setEscrowId(created.escrowId);
-        localStorage.setItem(DEMO_ESCROW_STORAGE_KEY, created.escrowId);
-        setServerMessage('Escrow session initialized from server.');
+        setServerMessage('No active workflow escrow. Click Create Escrow to start.');
       } catch (err: unknown) {
         setServerError(formatApiError(err, 'Failed to initialize escrow session from server.'));
       }
@@ -210,6 +197,65 @@ const Freelance = () => {
 
     void boot();
   }, [activeAddress]);
+
+  const createWorkflowEscrow = async () => {
+    if (!activeAddress) {
+      setServerError('Connect Pera wallet before creating escrow.');
+      return;
+    }
+
+    setIsBusy(true);
+    setServerError('');
+    setServerMessage('');
+
+    try {
+      const created = await createEscrow({
+        sellerAddress: activeAddress,
+        buyerAddress: activeAddress,
+        itemName: INITIAL_ESCROW.title,
+        escrowType: 'FREELANCE',
+        amount: INITIAL_ESCROW.amount,
+        currency: INITIAL_ESCROW.currency,
+        deadlineHours: 72,
+        requirements: INITIAL_ESCROW.requirements,
+      });
+
+      if (!created.escrowId || !created.appAddress) {
+        throw new Error('Backend did not return escrow id/address for create confirmation');
+      }
+
+      const suggestedParams = await algodClient.getTransactionParams().do();
+      const createSignatureTxn = algosdk.makePaymentTxnWithSuggestedParamsFromObject({
+        sender: activeAddress,
+        receiver: created.appAddress,
+        amount: CREATE_ESCROW_SIGNATURE_FEE_MICROALGO,
+        note: new TextEncoder().encode(`create:${created.escrowId}`),
+        suggestedParams,
+      });
+
+      const signedTransactions = await signTransactions([createSignatureTxn] as unknown as Parameters<typeof signTransactions>[0]);
+      const signedBlob = signedTransactions[0];
+      if (!signedBlob) {
+        throw new Error('Wallet did not return signed create transaction.');
+      }
+
+      const signedBytes = typeof signedBlob === 'string'
+        ? Uint8Array.from(atob(signedBlob), (char) => char.charCodeAt(0))
+        : signedBlob;
+      const sendResult = await algodClient.sendRawTransaction(signedBytes).do();
+      await algosdk.waitForConfirmation(algodClient, sendResult.txid, 4);
+      const confirmed = await confirmCreateEscrow(created.escrowId, { txId: sendResult.txid });
+
+      setEscrow(mapEscrowToView(confirmed));
+      setEscrowId(confirmed.escrowId);
+      localStorage.setItem(DEMO_ESCROW_STORAGE_KEY, confirmed.escrowId);
+      setServerMessage(`Workflow escrow created. Create signature tx: ${sendResult.txid}`);
+    } catch (err: unknown) {
+      setServerError(formatApiError(err, 'Failed to create workflow escrow.'));
+    } finally {
+      setIsBusy(false);
+    }
+  };
 
   // ─── Derive UI status from blockchain state + off-chain data ─────────
   const deriveUIStatus = (): DerivedUIStatus => {
@@ -434,24 +480,13 @@ const Freelance = () => {
     setServerError('');
 
     try {
-      const created = await createEscrow({
-        sellerAddress: activeAddress,
-        buyerAddress: activeAddress,
-        itemName: INITIAL_ESCROW.title,
-        escrowType: 'FREELANCE',
-        amount: INITIAL_ESCROW.amount,
-        currency: INITIAL_ESCROW.currency,
-        deadlineHours: 72,
-        requirements: INITIAL_ESCROW.requirements,
-      });
-
-      setEscrow(mapEscrowToView(created));
-      setEscrowId(created.escrowId);
-      localStorage.setItem(DEMO_ESCROW_STORAGE_KEY, created.escrowId);
+      localStorage.removeItem(DEMO_ESCROW_STORAGE_KEY);
+      setEscrow(INITIAL_ESCROW);
+      setEscrowId('');
       setRepoUrl('');
       setLiveUrl('');
       setNotes('');
-      setServerMessage('Demo reset complete with a fresh server escrow.');
+      setServerMessage('Demo reset complete. Click Create Escrow to start a new workflow.');
     } catch (err: unknown) {
       setServerError(formatApiError(err, 'Failed to reset demo escrow.'));
     } finally {
@@ -567,6 +602,13 @@ const Freelance = () => {
             </button>
           </div>
           <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:justify-end sm:gap-3">
+            <button
+              onClick={() => void createWorkflowEscrow()}
+              disabled={isBusy || !activeAddress}
+              className="w-full rounded-lg bg-[#a855f7] px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#9333ea] disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto"
+            >
+              Create Escrow
+            </button>
             <button onClick={handleResetDemo}
               className="w-full rounded-lg border border-white/10 px-3 py-2 text-xs text-[#8a8a98] transition-colors hover:text-white sm:w-auto"
             >

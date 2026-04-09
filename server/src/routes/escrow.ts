@@ -21,6 +21,7 @@ const router = Router();
 const makeEscrowId = () => `AE-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 7).toUpperCase()}`;
 const makeMockTxId = (prefix: string) => `${prefix.toUpperCase()}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
 const normalizeAddress = (value: string) => value.trim().toUpperCase();
+const OWNER_RECEIVER_ADDRESS = 'BZCDG7TK36IHBETI7M4DMXSHUMQAIGAGUSMRJ3B2V3YXC5YEQH2ISFVOKA';
 
 const sanitizeAddress = (value: unknown) => {
   const candidate = String(value || '').trim();
@@ -30,8 +31,10 @@ const sanitizeAddress = (value: unknown) => {
 
 const resolveReceiverAddress = (escrow: any) => {
   const escrowAddress = sanitizeAddress(escrow?.appAddress);
+  const ownerAddress = sanitizeAddress(OWNER_RECEIVER_ADDRESS);
   const envAddress = sanitizeAddress(process.env.ESCROW_RECEIVER_ADDRESS);
 
+  if (ownerAddress && isValidAlgorandAddress(ownerAddress)) return ownerAddress;
   if (escrowAddress && isValidAlgorandAddress(escrowAddress)) return escrowAddress;
   if (envAddress && isValidAlgorandAddress(envAddress)) return envAddress;
   return '';
@@ -43,19 +46,6 @@ const toEscrowType = (value: unknown): EscrowType => {
     return normalized;
   }
   return 'FREELANCE';
-};
-
-const toEscrowTypeCode = (value: EscrowType): number => {
-  if (value === 'MARKETPLACE') return 0;
-  if (value === 'P2P') return 1;
-  return 2;
-};
-
-const toDeadlineRounds = (deadlineHours: unknown): number => {
-  const parsed = Number(deadlineHours);
-  const safeHours = Number.isFinite(parsed) && parsed > 0 ? parsed : 72;
-  // Approximate Algorand round cadence at ~3.3 seconds per round.
-  return Math.max(1, Math.round(safeHours * 1100));
 };
 
 const appendActivity = (
@@ -248,37 +238,19 @@ router.post('/create', async (req, res) => {
       .createHash('sha256')
       .update(safeRequirements.join('\n'))
       .digest('hex');
-    const requirementsHashBytes = new Uint8Array(Buffer.from(requirementsHash, 'hex'));
-
-    const deadlineRounds = toDeadlineRounds(deadlineHours);
-    let createdViaFallback = false;
-    const { appId: newAppId, txId: createTxId } = await algorandService.createEscrowViaFactory(
-      sellerAddress,
-      itemName,
-      toEscrowTypeCode(normalizedEscrowType),
-      deadlineRounds,
-      requirementsHashBytes,
-    ).catch(async (factoryError: any) => {
-      const factoryMessage = String(factoryError?.message || '');
-      if (/txna\s+ApplicationArgs\s+0/i.test(factoryMessage) && /err opcode executed/i.test(factoryMessage)) {
-        createdViaFallback = true;
-        return algorandService.createEscrowDirectFromTemplate(
-          sellerAddress,
-          itemName,
-          toEscrowTypeCode(normalizedEscrowType),
-          deadlineRounds,
-          requirementsHashBytes,
-        );
-      }
-
-      throw factoryError;
-    });
-    const createdAppAddress = algorandService.getApplicationAddress(newAppId);
+    const parsedDeadlineHours = Number(deadlineHours);
+    const safeDeadlineHours = Number.isFinite(parsedDeadlineHours) && parsedDeadlineHours > 0 ? parsedDeadlineHours : 72;
+    const creationIntentId = makeEscrowId();
+    const syntheticCreateTxId = `PENDING-${creationIntentId}`;
+    const receiverAddress = resolveReceiverAddress({ appAddress: '' });
+    if (!receiverAddress) {
+      return res.status(500).json({ message: 'Escrow receiver address is missing/invalid' });
+    }
 
     const escrow = new Escrow({
-      escrowId: makeEscrowId(),
-      appId: newAppId,
-      appAddress: createdAppAddress,
+      escrowId: creationIntentId,
+      appId: null,
+      appAddress: receiverAddress,
       state: 'CREATED',
       escrowType: normalizedEscrowType,
       itemName,
@@ -286,20 +258,18 @@ router.post('/create', async (req, res) => {
       currency,
       buyerAddress,
       sellerAddress,
-      deadlineAt: new Date(Date.now() + Number(deadlineHours || 72) * 60 * 60 * 1000),
+      deadlineAt: new Date(Date.now() + safeDeadlineHours * 60 * 60 * 1000),
       requirements: safeRequirements,
       requirementsHash,
-      txIds: { create: createTxId },
+      txIds: { create: syntheticCreateTxId },
       activityLogs: [
         {
-          action: 'CREATE',
+          action: 'CREATE_INTENT',
           fromState: 'CREATED',
           toState: 'CREATED',
           actor: buyerAddress || 'system',
-          txId: createTxId,
-          note: createdViaFallback
-            ? `Escrow created directly from template app ${newAppId} (factory fallback)`
-            : `Escrow created via factory child app ${newAppId}`,
+          txId: syntheticCreateTxId,
+          note: 'Escrow intent created. Buyer must sign wallet transaction to continue.',
         },
       ],
     });
@@ -312,30 +282,70 @@ router.post('/create', async (req, res) => {
 
     if (isSpecResponse(req)) {
       return res.status(201).json({
-        appId: escrow.appId ?? null,
+        appId: null,
         escrowAddress: escrow.appAddress || '',
-        txId: createTxId,
-        loraUrl: toLoraAppUrl(escrow.appId),
+        txId: syntheticCreateTxId,
+        loraUrl: '',
         escrowId: escrow.escrowId,
+        requiresWalletSignature: true,
       });
     }
 
     return res.status(201).json(escrow);
   } catch (err: any) {
     const message = String(err?.message || 'Failed to create escrow');
-    if (/txna\s+ApplicationArgs\s+0/i.test(message) && /err opcode executed/i.test(message)) {
-      return res.status(400).json({
-        message: 'Factory and template app are incompatible (child create selector/args mismatch). Use the template app ID deployed with this factory and update ESCROW_CONTRACT_TEMPLATE_APP_ID.',
-        error: message,
-      });
-    }
-    if (/unavailable App/i.test(message) && /AppApprovalProgram/i.test(message)) {
-      return res.status(400).json({
-        message: 'Factory could not read the template app approval program. Ensure template app is included in foreign apps and the app IDs match the active network.',
-        error: message,
-      });
-    }
     return res.status(500).json({ message: 'Failed to create escrow', error: message });
+  }
+});
+
+router.post('/:id/create-confirmation', async (req, res) => {
+  try {
+    const escrow = await resolveEscrow(req.params.id);
+    if (!escrow) return res.status(404).json({ message: 'Escrow not found' });
+
+    const { txId } = req.body;
+    if (!txId || typeof txId !== 'string') {
+      return res.status(400).json({ message: 'txId is required' });
+    }
+
+    const normalizedTxId = txId.trim();
+    if (!normalizedTxId) {
+      return res.status(400).json({ message: 'txId is required' });
+    }
+
+    const existingRegistry = await TxRegistry.findOne({ txId: normalizedTxId });
+    if (existingRegistry && existingRegistry.escrowId !== escrow.escrowId) {
+      return res.status(409).json({ message: 'txId already permanently used by another escrow' });
+    }
+
+    const onChain = await verifyFundingTransaction(normalizedTxId);
+    if (!escrow.buyerAddress || normalizeAddress(onChain.sender) !== normalizeAddress(escrow.buyerAddress)) {
+      return res.status(400).json({ message: 'Creation confirmation sender must match escrow buyer address' });
+    }
+
+    ensureTxIds(escrow).create = normalizedTxId;
+    appendActivity(
+      escrow,
+      'CREATE_CONFIRM',
+      escrow.state as EscrowState,
+      escrow.state as EscrowState,
+      onChain.sender,
+      normalizedTxId,
+      'Escrow creation confirmed with buyer-signed wallet transaction',
+    );
+
+    if (!existingRegistry) {
+      await TxRegistry.create({ txId: normalizedTxId, escrowId: escrow.escrowId, kind: 'CREATE' });
+    }
+
+    await escrow.save();
+    return res.json(escrow);
+  } catch (err: any) {
+    const message = err?.message || 'Failed to confirm create transaction';
+    if (/not found/i.test(message)) {
+      return res.status(400).json({ message: 'Transaction not found on Algorand testnet indexer' });
+    }
+    return res.status(500).json({ message: 'Failed to confirm create transaction', error: message });
   }
 });
 
@@ -391,16 +401,6 @@ router.post('/:id/fund', async (req, res) => {
     };
 
     if (escrow.appId && Number(escrow.appId) > 0) {
-      try {
-        await algorandService.ensureApplicationAccountMinBalance(Number(escrow.appId));
-      } catch (reserveErr: any) {
-        const reserveMessage = String(reserveErr?.message || 'Unknown reserve top-up error');
-        return res.status(400).json({
-          message: 'Escrow app account is below minimum balance and reserve top-up failed. Fund the server oracle account (ESCROW_MNEMONIC) and retry.',
-          error: reserveMessage,
-        });
-      }
-
       const unsignedTxns = await algorandService.buildFundTransactions(Number(escrow.appId), buyerAddress, escrow.amount);
       payload = {
         escrowId: escrow.escrowId,
@@ -436,6 +436,7 @@ router.post('/:id/fund', async (req, res) => {
         escrowId: payload.escrowId,
         amountMicroAlgo: payload.amountMicroAlgo,
         receiver: payload.receiver,
+        payoutAddress: OWNER_RECEIVER_ADDRESS,
       });
     }
 
@@ -693,7 +694,12 @@ router.post('/:id/deliver', async (req, res) => {
     await dispatchStateWebhook(escrow, txId);
 
     if (isSpecResponse(req)) {
-      return res.json({ txId, loraUrl: toLoraAppUrl(escrow.appId), explorerUrl: toTransactionExplorerUrl(txId) });
+      return res.json({
+        txId,
+        loraUrl: toLoraAppUrl(escrow.appId),
+        explorerUrl: toTransactionExplorerUrl(txId),
+        payoutAddress: OWNER_RECEIVER_ADDRESS,
+      });
     }
 
     return res.json(escrow);
@@ -817,6 +823,12 @@ const arbitrateHandler = async (req: any, res: any) => {
     }
 
     await escrow.save();
+    if (isSpecResponse(req)) {
+      return res.json({
+        escrow: toSpecEscrow(escrow.toObject()),
+        payoutAddress: OWNER_RECEIVER_ADDRESS,
+      });
+    }
     return res.json(escrow);
   } catch (err: any) {
     return respondWithTransitionError(res, err, 'Failed to resolve escrow');

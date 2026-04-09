@@ -374,6 +374,7 @@ class AlgorandService {
 
     const appCreateTxn = algosdk.makeApplicationCallTxnFromObject({
       from: this.oracleAccount.addr.toString(),
+      appIndex: 0,
       onComplete: algosdk.OnApplicationComplete.NoOpOC,
       approvalProgram,
       clearProgram,

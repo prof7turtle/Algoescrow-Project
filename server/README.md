@@ -98,7 +98,8 @@ npm start
 | `ALGORAND_NETWORK` | Network (localnet/testnet) | `localnet` |
 | `ESCROW_FACTORY_APP_ID` | Deployed factory App ID | `1198` |
 | `ESCROW_CONTRACT_TEMPLATE_APP_ID` | Template App ID | `1197` |
-| `ESCROW_MNEMONIC` | Escrow custody mnemonic for backend-signed on-chain actions | Optional on localnet |
+| `ESCROW_RECEIVER_ADDRESS` | Destination address for buyer funding and release payout | `BZCD...FVOKA` |
+| `ESCROW_MNEMONIC` | Keep empty for buyer-signed create/fund flows | Optional |
 | `CLAUDE_API_KEY` | For AI verification | Optional |
 
 ## 🧪 Testing
@@ -158,7 +159,7 @@ CREATED (0) → FUNDED (1) → DELIVERED (2) → COMPLETED (3)
 
 - Never commit `.env` to git
 - Use separate wallets for TestNet/MainNet
-- Escrow custody mnemonic required for backend on-chain refund/arbitration on TestNet/MainNet
+- Escrow create/fund should be buyer-signed via wallet; do not place real mnemonic in `.env`
 - CORS configured for frontend origin
 
 ## 📝 Development Notes

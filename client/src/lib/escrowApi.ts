@@ -8,6 +8,8 @@ export type EscrowType = 'MARKETPLACE' | 'P2P' | 'FREELANCE';
 export interface EscrowRecord {
   _id: string;
   escrowId: string;
+  appId?: number | null;
+  appAddress?: string;
   state: EscrowState;
   escrowType: EscrowType;
   itemName: string;
@@ -68,6 +70,11 @@ export const createEscrow = async (payload: {
   requirements: string[];
 }) => {
   const res = await axios.post<EscrowRecord>(`${API_BASE}/api/escrow/create`, payload);
+  return res.data;
+};
+
+export const confirmCreateEscrow = async (id: string, payload: { txId: string }) => {
+  const res = await axios.post<EscrowRecord>(`${API_BASE}/api/escrow/${id}/create-confirmation`, payload);
   return res.data;
 };
 
