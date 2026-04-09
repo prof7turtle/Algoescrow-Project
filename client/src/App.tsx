@@ -3,6 +3,9 @@ import Navbar from './components/Navbar';
 import Footer from './components/Footer';
 import LandingPage from './components/LandingPage';
 import Marketplace from './pages/Marketplace';
+import StartTransaction from './pages/StartTransaction';
+import MarketplaceShare from './pages/MarketplaceShare';
+import MarketplaceAccept from './pages/MarketplaceAccept';
 import Merchant from './pages/Merchant';
 import Workflows from './pages/Freelance';
 import ApiIntegration from './pages/ApiIntegration';
@@ -25,8 +28,12 @@ function AppLayout() {
           <Route path="/" element={<LandingPage />} />
           <Route path="/login" element={<Login />} />
           <Route path="/marketplace" element={<Marketplace />} />
+          <Route path="/marketplace/start" element={<StartTransaction />} />
+          <Route path="/marketplace/share/:escrowId" element={<MarketplaceShare />} />
+          <Route path="/marketplace/accept/:shareToken" element={<MarketplaceAccept />} />
           <Route path="/escrow/:appId" element={<EscrowDetail />} />
-          <Route path="/my-escrows" element={<MyEscrows />} />
+          <Route path="/my-transactions" element={<MyEscrows />} />
+          <Route path="/my-escrows" element={<Navigate to="/my-transactions" replace />} />
 
           {/* Protected Merchant Dashboard */}
           <Route element={<ProtectedRoute allowedRole="merchant" />}>

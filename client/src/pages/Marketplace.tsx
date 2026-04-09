@@ -50,6 +50,16 @@ const Marketplace = () => {
   const [price, setPrice] = useState('10000');
   const [currency, setCurrency] = useState('ALGO');
 
+  const handleGetStarted = () => {
+    if (!isAuthenticated) {
+      navigate('/login');
+      return;
+    }
+    navigate(
+      `/marketplace/start?role=${encodeURIComponent(tradeType)}&assetType=${encodeURIComponent(assetType)}&amount=${encodeURIComponent(price)}&currency=${encodeURIComponent(currency)}`,
+    );
+  };
+
   const handleBuy = async (item?: { name: string; amount?: number }) => {
     if (!isAuthenticated) {
       navigate('/login');
@@ -173,10 +183,10 @@ const Marketplace = () => {
               </div>
 
               <button
-                disabled
-                className="w-full md:w-1/5 cursor-not-allowed bg-white/10 text-white/60 font-bold py-3 px-6 rounded border border-white/10"
+                onClick={handleGetStarted}
+                className="w-full md:w-1/5 bg-[#a855f7] text-white font-bold py-3 px-6 rounded hover:bg-[#7c3aed] transition-colors"
               >
-                Get started now (Disabled)
+                Get started now
               </button>
 
             </div>

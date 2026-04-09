@@ -493,10 +493,10 @@ const EscrowDetail = () => {
                 Back to Marketplace
               </Link>
               <Link
-                to="/my-escrows"
+                to="/my-transactions"
                 className="rounded-lg border border-white/20 bg-white/5 px-4 py-2 text-sm font-semibold text-white hover:bg-white/10"
               >
-                View My Escrows
+                View My Transactions
               </Link>
             </div>
           </div>

@@ -17,6 +17,23 @@ export interface EscrowRecord {
   currency: string;
   buyerAddress: string;
   sellerAddress: string;
+  transactionRole?: 'BUYER' | 'SELLER' | 'BROKER';
+  requestStatus?: 'REQUESTED' | 'ACCEPTED' | 'FUNDED' | 'SHIPPED' | 'COMPLETED' | 'DISPUTED' | 'REFUNDED';
+  shareToken?: string;
+  shareUrl?: string;
+  buyerAcceptedAt?: string | null;
+  itemCategory?: string;
+  itemDescription?: string;
+  shippingDetails?: {
+    carrier: string;
+    trackingNumber: string;
+    notes: string;
+    shippedAt: string | null;
+  };
+  orderConfirmation?: {
+    message: string;
+    confirmedAt: string | null;
+  };
   deadlineAt: string;
   hasSubmission: boolean;
   isAiRunning: boolean;
@@ -62,7 +79,10 @@ export interface FundPreparationResponse {
 export const createEscrow = async (payload: {
   sellerAddress: string;
   buyerAddress?: string;
+  transactionRole?: 'BUYER' | 'SELLER' | 'BROKER';
   itemName: string;
+  itemCategory?: string;
+  itemDescription?: string;
   escrowType: EscrowType;
   amount: number;
   currency: string;
@@ -75,6 +95,16 @@ export const createEscrow = async (payload: {
 
 export const confirmCreateEscrow = async (id: string, payload: { txId: string }) => {
   const res = await axios.post<EscrowRecord>(`${API_BASE}/api/escrow/${id}/create-confirmation`, payload);
+  return res.data;
+};
+
+export const getEscrowByShareToken = async (shareToken: string) => {
+  const res = await axios.get<EscrowRecord>(`${API_BASE}/api/escrow/accept/${shareToken}`);
+  return res.data;
+};
+
+export const acceptEscrowRequest = async (id: string, payload: { buyerAddress: string }) => {
+  const res = await axios.post<EscrowRecord>(`${API_BASE}/api/escrow/${id}/accept-request`, payload);
   return res.data;
 };
 
@@ -108,6 +138,14 @@ export const verifyEscrow = async (id: string, payload?: { score?: number }) => 
 
 export const deliverEscrow = async (id: string, payload?: { actor?: string }) => {
   const res = await axios.post<EscrowRecord>(`${API_BASE}/api/escrow/${id}/deliver`, payload ?? {});
+  return res.data;
+};
+
+export const addShippingDetails = async (
+  id: string,
+  payload: { actor: string; carrier: string; trackingNumber: string; notes?: string },
+) => {
+  const res = await axios.post<EscrowRecord>(`${API_BASE}/api/escrow/${id}/shipping`, payload);
   return res.data;
 };
 

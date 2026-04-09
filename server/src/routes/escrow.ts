@@ -22,6 +22,13 @@ const makeEscrowId = () => `AE-${Date.now().toString(36).toUpperCase()}-${Math.r
 const makeMockTxId = (prefix: string) => `${prefix.toUpperCase()}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
 const normalizeAddress = (value: string) => value.trim().toUpperCase();
 const OWNER_RECEIVER_ADDRESS = 'BZCDG7TK36IHBETI7M4DMXSHUMQAIGAGUSMRJ3B2V3YXC5YEQH2ISFVOKA';
+const BASE_WEB_URL = String(process.env.CORS_ORIGIN || 'http://localhost:5173').replace(/\/+$/, '');
+const makeShareToken = () => crypto.randomBytes(16).toString('hex');
+const toTransactionRole = (value: unknown): 'BUYER' | 'SELLER' | 'BROKER' => {
+  const normalized = String(value || 'SELLER').toUpperCase();
+  if (normalized === 'BUYER' || normalized === 'SELLER' || normalized === 'BROKER') return normalized;
+  return 'SELLER';
+};
 
 const sanitizeAddress = (value: unknown) => {
   const candidate = String(value || '').trim();
@@ -207,6 +214,9 @@ router.post('/create', async (req, res) => {
       sellerAddress,
       buyerAddress = '',
       itemName = 'Untitled Escrow',
+      itemCategory = '',
+      itemDescription = '',
+      transactionRole = 'SELLER',
       escrowType = 'FREELANCE',
       amount = 0,
       currency = 'USDC',
@@ -219,12 +229,9 @@ router.post('/create', async (req, res) => {
       return res.status(400).json({ message: 'sellerAddress is required' });
     }
 
-    if (!buyerAddress) {
-      return res.status(400).json({ message: 'buyerAddress is required at escrow creation' });
-    }
-
-    if (!isValidAlgorandAddress(buyerAddress)) {
-      return res.status(400).json({ message: 'buyerAddress must be a valid Algorand address' });
+    const buyerAddressValue = String(buyerAddress || '').trim();
+    if (buyerAddressValue && !isValidAlgorandAddress(buyerAddressValue)) {
+      return res.status(400).json({ message: 'buyerAddress must be a valid Algorand address when provided' });
     }
 
     if (!isValidAlgorandAddress(sellerAddress)) {
@@ -242,6 +249,8 @@ router.post('/create', async (req, res) => {
     const safeDeadlineHours = Number.isFinite(parsedDeadlineHours) && parsedDeadlineHours > 0 ? parsedDeadlineHours : 72;
     const creationIntentId = makeEscrowId();
     const syntheticCreateTxId = `PENDING-${creationIntentId}`;
+    const shareToken = makeShareToken();
+    const shareUrl = `${BASE_WEB_URL}/marketplace/accept/${shareToken}`;
     const receiverAddress = resolveReceiverAddress({ appAddress: '' });
     if (!receiverAddress) {
       return res.status(500).json({ message: 'Escrow receiver address is missing/invalid' });
@@ -256,8 +265,14 @@ router.post('/create', async (req, res) => {
       itemName,
       amount: Number(amount) || 0,
       currency,
-      buyerAddress,
+      buyerAddress: buyerAddressValue,
       sellerAddress,
+      transactionRole: toTransactionRole(transactionRole),
+      requestStatus: 'REQUESTED',
+      shareToken,
+      shareUrl,
+      itemCategory: String(itemCategory || ''),
+      itemDescription: String(itemDescription || ''),
       deadlineAt: new Date(Date.now() + safeDeadlineHours * 60 * 60 * 1000),
       requirements: safeRequirements,
       requirementsHash,
@@ -267,9 +282,9 @@ router.post('/create', async (req, res) => {
           action: 'CREATE_INTENT',
           fromState: 'CREATED',
           toState: 'CREATED',
-          actor: buyerAddress || 'system',
+          actor: sellerAddress || 'system',
           txId: syntheticCreateTxId,
-          note: 'Escrow intent created. Buyer must sign wallet transaction to continue.',
+          note: 'Escrow request created. Share link sent to buyer for acceptance.',
         },
       ],
     });
@@ -288,6 +303,8 @@ router.post('/create', async (req, res) => {
         loraUrl: '',
         escrowId: escrow.escrowId,
         requiresWalletSignature: true,
+        shareUrl,
+        shareToken,
       });
     }
 
@@ -295,6 +312,51 @@ router.post('/create', async (req, res) => {
   } catch (err: any) {
     const message = String(err?.message || 'Failed to create escrow');
     return res.status(500).json({ message: 'Failed to create escrow', error: message });
+  }
+});
+
+router.get('/accept/:shareToken', async (req, res) => {
+  try {
+    const token = String(req.params.shareToken || '').trim();
+    if (!token) return res.status(400).json({ message: 'shareToken is required' });
+    const escrow = await Escrow.findOne({ shareToken: token });
+    if (!escrow) return res.status(404).json({ message: 'Transaction request not found' });
+    return res.json(escrow);
+  } catch (err: any) {
+    return res.status(500).json({ message: 'Failed to load transaction request', error: err?.message || '' });
+  }
+});
+
+router.post('/:id/accept-request', async (req, res) => {
+  try {
+    const escrow = await resolveEscrow(req.params.id);
+    if (!escrow) return res.status(404).json({ message: 'Escrow not found' });
+    const { buyerAddress } = req.body;
+    const normalizedBuyer = String(buyerAddress || '').trim();
+    if (!normalizedBuyer || !isValidAlgorandAddress(normalizedBuyer)) {
+      return res.status(400).json({ message: 'buyerAddress must be a valid Algorand address' });
+    }
+    if (escrow.buyerAddress && normalizeAddress(escrow.buyerAddress) !== normalizeAddress(normalizedBuyer)) {
+      return res.status(409).json({ message: 'This request is assigned to a different buyer address' });
+    }
+
+    const previousStatus = String(escrow.requestStatus || 'REQUESTED');
+    escrow.buyerAddress = normalizedBuyer;
+    escrow.requestStatus = 'ACCEPTED';
+    escrow.buyerAcceptedAt = new Date();
+    appendActivity(
+      escrow,
+      'ACCEPT_REQUEST',
+      escrow.state as EscrowState,
+      escrow.state as EscrowState,
+      normalizedBuyer,
+      makeMockTxId('accept'),
+      `Buyer accepted transaction request (status: ${previousStatus} -> ACCEPTED)`,
+    );
+    await escrow.save();
+    return res.json(escrow);
+  } catch (err: any) {
+    return res.status(500).json({ message: 'Failed to accept transaction request', error: err?.message || '' });
   }
 });
 
@@ -319,7 +381,10 @@ router.post('/:id/create-confirmation', async (req, res) => {
     }
 
     const onChain = await verifyFundingTransaction(normalizedTxId);
-    if (!escrow.buyerAddress || normalizeAddress(onChain.sender) !== normalizeAddress(escrow.buyerAddress)) {
+    if (!escrow.buyerAddress) {
+      escrow.buyerAddress = onChain.sender;
+    }
+    if (normalizeAddress(onChain.sender) !== normalizeAddress(escrow.buyerAddress)) {
       return res.status(400).json({ message: 'Creation confirmation sender must match escrow buyer address' });
     }
 
@@ -495,6 +560,7 @@ router.post('/:id/confirm-fund', async (req, res) => {
     }
 
     ensureTxIds(escrow).fund = normalizedTxId;
+    escrow.requestStatus = 'FUNDED';
     applyTransition(
       escrow,
       ['CREATED'],
@@ -688,6 +754,11 @@ router.post('/:id/deliver', async (req, res) => {
       txId,
       'Delivery confirmed and funds released',
     );
+    escrow.requestStatus = 'COMPLETED';
+    escrow.orderConfirmation = {
+      message: 'Order confirmed. Buyer approved and funds were released.',
+      confirmedAt: new Date(),
+    };
     ensureTxIds(escrow).release = txId;
 
     await escrow.save();
@@ -708,6 +779,40 @@ router.post('/:id/deliver', async (req, res) => {
   }
 });
 
+router.post('/:id/shipping', async (req, res) => {
+  try {
+    const escrow = await resolveEscrow(req.params.id);
+    if (!escrow) return res.status(404).json({ message: 'Escrow not found' });
+    const { actor = '', carrier = '', trackingNumber = '', notes = '' } = req.body;
+    if (!carrier || !trackingNumber) {
+      return res.status(400).json({ message: 'carrier and trackingNumber are required' });
+    }
+    if (!escrow.sellerAddress || normalizeAddress(String(actor || escrow.sellerAddress)) !== normalizeAddress(escrow.sellerAddress)) {
+      return res.status(403).json({ message: 'Only seller can add shipping details' });
+    }
+    escrow.shippingDetails = {
+      carrier: String(carrier),
+      trackingNumber: String(trackingNumber),
+      notes: String(notes || ''),
+      shippedAt: new Date(),
+    };
+    escrow.requestStatus = 'SHIPPED';
+    appendActivity(
+      escrow,
+      'ADD_SHIPPING',
+      escrow.state as EscrowState,
+      escrow.state as EscrowState,
+      escrow.sellerAddress,
+      makeMockTxId('ship'),
+      `Shipping details added: ${carrier} / ${trackingNumber}`,
+    );
+    await escrow.save();
+    return res.json(escrow);
+  } catch (err: any) {
+    return res.status(500).json({ message: 'Failed to add shipping details', error: err?.message || '' });
+  }
+});
+
 router.post('/:id/dispute', async (req, res) => {
   try {
     const escrow = await resolveEscrow(req.params.id);
@@ -718,6 +823,7 @@ router.post('/:id/dispute', async (req, res) => {
     const reasonText = String(reason || '').trim();
     const note = reasonText ? `Dispute raised by user. Reason: ${reasonText}` : 'Dispute raised by user';
     applyTransition(escrow, ['FUNDED'], 'DISPUTED', 'RAISE_DISPUTE', actor, txId, note);
+    escrow.requestStatus = 'DISPUTED';
     ensureTxIds(escrow).dispute = txId;
 
     await escrow.save();
@@ -772,6 +878,7 @@ router.post('/:id/refund', async (req, res) => {
       txId,
       reasonText ? `Funds refunded to buyer. Reason: ${reasonText}` : 'Funds refunded to buyer',
     );
+    escrow.requestStatus = 'REFUNDED';
     ensureTxIds(escrow).refund = txId;
 
     await escrow.save();
@@ -806,6 +913,11 @@ const arbitrateHandler = async (req: any, res: any) => {
         txId,
         decisionText ? `Arbiter released funds to seller. Note: ${decisionText}` : 'Arbiter released funds to seller',
       );
+      escrow.requestStatus = 'COMPLETED';
+      escrow.orderConfirmation = {
+        message: 'Order confirmed and payment released by arbitration decision.',
+        confirmedAt: new Date(),
+      };
       await dispatchStateWebhook(escrow, txId);
     } else {
       const txId = makeMockTxId('refund');
@@ -819,6 +931,7 @@ const arbitrateHandler = async (req: any, res: any) => {
         txId,
         decisionText ? `Arbiter refunded funds to buyer. Note: ${decisionText}` : 'Arbiter refunded funds to buyer',
       );
+      escrow.requestStatus = 'REFUNDED';
       await dispatchStateWebhook(escrow, txId);
     }
 

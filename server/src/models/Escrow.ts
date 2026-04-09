@@ -1,6 +1,15 @@
 import mongoose from 'mongoose';
 
 export type EscrowType = 'MARKETPLACE' | 'P2P' | 'FREELANCE';
+export type TransactionRole = 'BUYER' | 'SELLER' | 'BROKER';
+export type RequestStatus =
+  | 'REQUESTED'
+  | 'ACCEPTED'
+  | 'FUNDED'
+  | 'SHIPPED'
+  | 'COMPLETED'
+  | 'DISPUTED'
+  | 'REFUNDED';
 export type EscrowState =
   | 'CREATED'
   | 'FUNDED'
@@ -46,6 +55,33 @@ const escrowSchema = new mongoose.Schema(
 
     buyerAddress: { type: String, default: '' },
     sellerAddress: { type: String, required: true },
+    transactionRole: {
+      type: String,
+      enum: ['BUYER', 'SELLER', 'BROKER'],
+      default: 'SELLER',
+      required: true,
+    },
+    requestStatus: {
+      type: String,
+      enum: ['REQUESTED', 'ACCEPTED', 'FUNDED', 'SHIPPED', 'COMPLETED', 'DISPUTED', 'REFUNDED'],
+      default: 'REQUESTED',
+      required: true,
+    },
+    shareToken: { type: String, default: '' },
+    shareUrl: { type: String, default: '' },
+    buyerAcceptedAt: { type: Date, default: null },
+    itemCategory: { type: String, default: '' },
+    itemDescription: { type: String, default: '' },
+    shippingDetails: {
+      carrier: { type: String, default: '' },
+      trackingNumber: { type: String, default: '' },
+      notes: { type: String, default: '' },
+      shippedAt: { type: Date, default: null },
+    },
+    orderConfirmation: {
+      message: { type: String, default: '' },
+      confirmedAt: { type: Date, default: null },
+    },
 
     deadlineAt: { type: Date, required: true },
 
